@@ -7,6 +7,8 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from report_page import model_for_range, render_page, write_index
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS days (
   report_date TEXT PRIMARY KEY,
@@ -87,8 +89,14 @@ def save_payload(conn, payload):
             (day, row.get("page") or "", row.get("title") or "", row.get("category") or "", int(row.get("noteCount") or 0)),
         )
     for row in as_list(payload.get("endpoints")):
+        # Two API notes can share the same method/path key (for example both empty).
+        # They are one endpoint for counting purposes, so their note counts are merged.
         conn.execute(
-            "INSERT INTO endpoints(report_date, method, path, service, category, note_count) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO endpoints(report_date, method, path, service, category, note_count) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(report_date, method, path) DO UPDATE SET "
+            "note_count = note_count + excluded.note_count, "
+            "service = CASE WHEN excluded.service <> '' THEN excluded.service ELSE service END, "
+            "category = CASE WHEN excluded.category <> '' THEN excluded.category ELSE category END",
             (
                 day,
                 row.get("method") or "",
@@ -197,14 +205,14 @@ def build_report(conn, cfg, start, end, kind):
     order = category_order(cfg)
     rule = labels["separator"]
     span_days = (end - start).days + 1
-    start_s = start.isoformat()
-    end_s = end.isoformat()
+    start_s = start.strftime('%Y-%m-%d')
+    end_s = end.strftime('%Y-%m-%d')
     stored = [row[0] for row in conn.execute(
         "SELECT report_date FROM days WHERE report_date >= ? AND report_date <= ? ORDER BY report_date",
         (start_s, end_s),
     )]
     stored_set = set(stored)
-    missing = [day.isoformat() for day in daterange(start, end) if day.isoformat() not in stored_set]
+    missing = [day.strftime('%Y-%m-%d') for day in daterange(start, end) if day.strftime('%Y-%m-%d') not in stored_set]
     windows = conn.execute(
         "SELECT window_from, window_to FROM days WHERE report_date >= ? AND report_date <= ?",
         (start_s, end_s),
@@ -287,12 +295,13 @@ def build_report(conn, cfg, start, end, kind):
         summary.append("- " + labels["summaryChecked"] + ": " + str(len(checked)) + " " + labels["issues"])
     lines.extend(summary or ["- " + labels["empty"]])
 
+    stats = None
     if span_days > 1:
         stats = per_day_counts(conn, start_s, end_s)
         weekdays = labels.get("weekdayNames") or {}
         lines.extend(["", rule, "", "## " + labels["summaryPerDay"]])
         for day in daterange(start, end):
-            key = day.isoformat()
+            key = day.strftime('%Y-%m-%d')
             name = weekdays.get(str(day.weekday())) or labels["unknown"]
             if key not in stored_set:
                 lines.append("- " + fill(labels["perDayNoData"], weekday=name))
@@ -369,7 +378,25 @@ def build_report(conn, cfg, start, end, kind):
         lines.append("- #" + str(iid) + " " + item["title"] + " - " + labels["state"] + ": " + state_label(labels, item["state"]))
 
     lines.extend(["", rule, "", labels["sourceDb"], ""])
-    return "\n".join(lines), len(stored), missing
+    page = render_page(model_for_range(
+        labels=labels,
+        kind=kind,
+        start_s=start_s,
+        end_s=end_s,
+        clocks=clocks,
+        missing=missing,
+        docs=docs,
+        apis=apis,
+        created=created,
+        checked=checked,
+        stats=stats,
+        stored_set=stored_set,
+        span_days=span_days,
+        start=start,
+        end=end,
+        order=order,
+    ))
+    return "\n".join(lines), page, len(stored), missing
 
 
 def default_db():
@@ -424,7 +451,7 @@ def main(argv):
                 print("date=%s docs=%s apis=%s created=%s checked=%s" % (report_date, docs, apis, created, checked))
             return 0
         cfg = load_config(args.config or default_config())
-        text, stored, missing = build_report(conn, cfg, parse_day(args.start), parse_day(args.end), args.kind)
+        text, page, stored, missing = build_report(conn, cfg, parse_day(args.start), parse_day(args.end), args.kind)
         if args.out:
             out = Path(args.out)
         else:
@@ -432,7 +459,11 @@ def main(argv):
             out = repo_root() / ".tmp" / "daily-report" / name
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
+        page_out = out.with_suffix(".html")
+        page_out.write_text(page, encoding="utf-8")
+        write_index(out.parent)
         print("[report] " + str(out))
+        print("[page] " + str(page_out))
         print("[store] days=%s missing=%s" % (stored, len(missing)))
         return 0
     finally:

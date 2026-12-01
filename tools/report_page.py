@@ -1,0 +1,788 @@
+# Self-contained RTL HTML pages for daily and multi-day QA reports.
+# Numbers and sentences come from the same data as the text report.
+import argparse
+import json
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+UI = {
+    "kicker": "QA اقامتگاه",
+    "indexTitle": "گزارش‌ها",
+    "indexLead": "صفحه‌های ساخته‌شده روی همین رایانه",
+    "indexEmpty": "هنوز گزارشی ساخته نشده است.",
+    "back": "فهرست گزارش‌ها",
+    "searchLabel": "جستجو",
+    "searchPlaceholder": "عنوان، مسیر یا شماره",
+    "filterEmpty": "در این بخش چیزی با این جستجو پیدا نشد.",
+    "colTitle": "عنوان",
+    "colCategory": "دسته",
+    "colName": "نام",
+    "colEndpoint": "اندپوینت",
+    "colIid": "شماره",
+    "colDay": "روز",
+    "colDate": "تاریخ",
+    "colDocNotes": "نظر سند",
+    "colApiNotes": "نظر API",
+    "colCreated": "ثبت‌شده",
+    "colChecked": "بررسی‌شده",
+    "noData": "بدون داده",
+    "kindDay": "روزانه",
+    "kindWeek": "هفتگی",
+    "kindMonth": "ماهانه",
+    "kindRange": "بازه",
+}
+
+STYLES = """
+:root {
+  --bg: #efeae2;
+  --card: #fffdf8;
+  --ink: #241f1a;
+  --muted: #6d655c;
+  --line: #e5ddd0;
+  --accent: #0f6a56;
+  --docs: #0f6a56;
+  --apis: #1f4e86;
+  --created: #8a5a16;
+  --checked: #7d3a49;
+  --doc-soft: #e7f3ef;
+  --api-soft: #e7f0f8;
+  --shadow: 0 1px 0 rgba(36, 31, 26, .04), 0 10px 28px rgba(36, 31, 26, .05);
+}
+* { box-sizing: border-box; }
+html { color-scheme: light; }
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 420px at 100% -10%, rgba(15, 106, 86, .08), transparent 60%),
+    var(--bg);
+  color: var(--ink);
+  font-family: Tahoma, "Segoe UI", sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+}
+.page { width: min(1080px, calc(100% - 2rem)); margin: 1.25rem auto 3rem; }
+.mast, .stat, .table-wrap, .entry {
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.mast {
+  border-inline-start: 6px solid var(--accent);
+  border-radius: 18px;
+  padding: 1.25rem 1.4rem 1.15rem;
+}
+.mast-top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.kicker {
+  margin: 0;
+  color: var(--accent);
+  font-size: .78rem;
+  font-weight: 700;
+}
+h1 { margin: .25rem 0 .1rem; font-size: 1.7rem; line-height: 1.35; font-weight: 700; }
+h2 { margin: 0 0 .55rem; font-size: 1.12rem; display: flex; align-items: center; gap: .5rem; }
+.when { margin: 0; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.meta-line { margin: .15rem 0 0; color: var(--muted); }
+.index-link { color: var(--accent); text-decoration: none; font-size: .85rem; }
+.index-link:hover { text-decoration: underline; }
+.cats { display: flex; flex-wrap: wrap; gap: .45rem; list-style: none; padding: 0; margin: .9rem 0 0; }
+.cat { border-radius: 999px; padding: .28rem .75rem; font-size: .9rem; background: var(--card); border: 1px solid var(--line); }
+.cat.tone-api { background: var(--api-soft); border-color: transparent; }
+.cat.tone-doc { background: var(--doc-soft); border-color: transparent; }
+.jump {
+  position: sticky; top: 0; z-index: 3;
+  display: flex; flex-wrap: wrap; gap: .4rem;
+  margin: 1rem 0 .25rem; padding: .55rem 0;
+  background: rgba(239, 234, 226, .92);
+}
+.jump a {
+  text-decoration: none; color: var(--ink); background: var(--card);
+  border: 1px solid var(--line); border-radius: 999px;
+  padding: .32rem .75rem; font-size: .85rem;
+}
+.jump a:hover { border-color: var(--accent); color: var(--accent); }
+.block { margin-top: 1.2rem; scroll-margin-top: 3.4rem; }
+.mark { width: .5rem; height: 1.05rem; border-radius: 99px; background: var(--accent); display: inline-block; }
+.mark.tone-docs { background: var(--docs); }
+.mark.tone-apis { background: var(--apis); }
+.mark.tone-created { background: var(--created); }
+.mark.tone-checked { background: var(--checked); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .75rem; }
+.stat {
+  display: flex; flex-direction: column; gap: .1rem;
+  text-decoration: none; color: inherit; border-radius: 16px;
+  padding: .9rem 1rem 1rem; border-block-end: 3px solid var(--accent);
+}
+.stat.tone-docs { border-block-end-color: var(--docs); }
+.stat.tone-apis { border-block-end-color: var(--apis); }
+.stat.tone-created { border-block-end-color: var(--created); }
+.stat.tone-checked { border-block-end-color: var(--checked); }
+.stat-label { color: var(--muted); font-size: .85rem; }
+.stat-value { font-size: 2rem; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.stat-detail { color: var(--muted); font-size: .82rem; }
+.total { margin: 0 0 .7rem; color: var(--muted); }
+.empty {
+  margin: 0; padding: .8rem 1rem; background: var(--card);
+  border: 1px dashed var(--line); border-radius: 12px; color: var(--muted);
+}
+.search { display: flex; align-items: center; gap: .6rem; margin: 1.1rem 0 .15rem; }
+.search label { color: var(--muted); font-size: .85rem; }
+.search input {
+  flex: 1; font: inherit; color: inherit; background: var(--card);
+  border: 1px solid var(--line); border-radius: 10px; padding: .45rem .7rem;
+}
+.table-wrap { overflow-x: auto; border-radius: 14px; }
+table { width: 100%; border-collapse: collapse; min-width: 680px; }
+th, td { padding: .55rem .75rem; text-align: start; vertical-align: middle; border-bottom: 1px solid var(--line); }
+th { font-size: .78rem; color: var(--muted); background: #f6f2ea; font-weight: 700; }
+tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: #fbf8f3; }
+td.num, th.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.date { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.day-name { font-weight: 700; }
+.bar { display: block; height: 4px; margin-top: .3rem; background: #efe8dc; border-radius: 99px; overflow: hidden; max-width: 7.5rem; }
+.bar > span { display: block; height: 100%; background: var(--accent); }
+tr.missing td { color: var(--muted); }
+code {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: .86em; direction: ltr; unicode-bidi: isolate;
+}
+.endpoint { white-space: nowrap; }
+.verb, .pill {
+  display: inline-block; border-radius: 999px; font-size: .72rem; font-weight: 700;
+  padding: .08rem .45rem; line-height: 1.6;
+}
+.verb { min-width: 3.6rem; text-align: center; margin-inline-end: .4rem; letter-spacing: .03em; }
+.verb.get { background: #e5f4ea; color: #146c3a; }
+.verb.post { background: #e7f0fa; color: #1d4e89; }
+.verb.put { background: #fbf3e4; color: #8a5a12; }
+.verb.patch { background: #f3eefe; color: #5b3d8a; }
+.verb.delete { background: #f8e9ec; color: #8d3b4a; }
+.verb.other { background: #f0ece6; color: #5c564e; }
+.pill.open { background: #e5f4ea; color: #146c3a; }
+.pill.closed { background: #f0ece6; color: #5c564e; }
+.pill.unknown { background: #fbf3e4; color: #8a5a12; }
+.filter-empty { color: var(--muted); font-size: .9rem; margin: .5rem .2rem; }
+.source { margin: 1.4rem 0 0; color: var(--muted); font-size: .82rem; }
+.entries { display: grid; gap: .6rem; margin-top: 1rem; }
+.entry {
+  display: flex; align-items: center; gap: .8rem; text-decoration: none;
+  color: inherit; border-radius: 14px; padding: .85rem 1rem;
+}
+.entry:hover { border-color: var(--accent); }
+.kind { font-size: .75rem; font-weight: 700; border-radius: 999px; padding: .12rem .6rem; background: var(--doc-soft); color: var(--docs); }
+.kind.tone-week { background: var(--api-soft); color: var(--apis); }
+.kind.tone-month { background: #fbf3e4; color: var(--created); }
+.kind.tone-range { background: #f8e9ec; color: var(--checked); }
+.entry-label { font-variant-numeric: tabular-nums; }
+a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection { background: #d7efe8; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+@media print {
+  body { background: white; }
+  .jump, .search, .index-link { display: none; }
+  .page { width: auto; margin: 0; }
+  .mast, .stat, .table-wrap, .entry { box-shadow: none; }
+}
+"""
+
+SCRIPT = """
+(function () {
+  var input = document.querySelector("[data-search]");
+  if (!input) return;
+  input.addEventListener("input", function () {
+    var q = input.value.trim().toLowerCase();
+    document.querySelectorAll("[data-filter] tbody tr").forEach(function (row) {
+      var text = (row.textContent || "").toLowerCase();
+      row.hidden = !!q && text.indexOf(q) === -1;
+    });
+    document.querySelectorAll("[data-filter-wrap]").forEach(function (wrap) {
+      var rows = wrap.querySelectorAll("tbody tr");
+      var visible = 0;
+      for (var i = 0; i < rows.length; i++) if (!rows[i].hidden) visible += 1;
+      var note = wrap.querySelector("[data-filter-empty]");
+      if (note) note.hidden = !(q && rows.length && visible === 0);
+    });
+  });
+})();
+"""
+
+
+def e(value):
+    import html
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def default_config():
+    return Path(__file__).resolve().parent.parent / "config" / "report-config.json"
+
+
+def as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def category_order(cfg):
+    order = {}
+    for index, item in enumerate(cfg.get("categories") or []):
+        order[item["label"]] = index
+    order[cfg["labels"]["categoryOther"]] = len(order)
+    return order
+
+
+def state_label(labels, state):
+    if state == "closed":
+        return labels["closed"]
+    if state == "opened":
+        return labels["open"]
+    if state:
+        return state
+    return labels["unknown"]
+
+
+def cat_of(item, labels):
+    return item.get("category") or labels["categoryOther"]
+
+
+def sorted_groups(groups, order):
+    return sorted(groups.items(), key=lambda item: (-item[1], order.get(item[0], 99)))
+
+
+def group_count(items, labels):
+    groups = {}
+    for item in items:
+        label = cat_of(item, labels)
+        groups[label] = groups.get(label, 0) + 1
+    return groups
+
+
+def category_line_items(docs, apis, labels, order):
+    items = []
+    for label, count in sorted_groups(group_count(apis, labels), order):
+        if count <= 0:
+            continue
+        text = labels["categoryApiLine"].replace("{n}", str(count)).replace("{cat}", label)
+        items.append({"text": text, "tone": "api"})
+    for label, count in sorted_groups(group_count(docs, labels), order):
+        if count <= 0:
+            continue
+        text = labels["categoryDocLine"].replace("{n}", str(count)).replace("{cat}", label)
+        items.append({"text": text, "tone": "doc"})
+    return items
+
+
+def summary_items(labels, doc_count, doc_notes, api_count, api_notes, created_count, checked_count):
+    items = []
+    if doc_count:
+        items.append({
+            "href": "#docs",
+            "tone": "docs",
+            "label": labels["summaryDocs"],
+            "value": doc_count,
+            "detail": str(doc_count) + " " + labels["documents"] + " - " + str(doc_notes) + " " + labels["comments"],
+        })
+    if api_count:
+        items.append({
+            "href": "#apis",
+            "tone": "apis",
+            "label": labels["summaryApis"],
+            "value": api_count,
+            "detail": str(api_count) + " " + labels["endpoints"] + " - " + str(api_notes) + " " + labels["comments"],
+        })
+    if created_count:
+        items.append({
+            "href": "#created",
+            "tone": "created",
+            "label": labels["summaryCreated"],
+            "value": created_count,
+            "detail": str(created_count) + " " + labels["issues"],
+        })
+    if checked_count:
+        items.append({
+            "href": "#checked",
+            "tone": "checked",
+            "label": labels["summaryChecked"],
+            "value": checked_count,
+            "detail": str(checked_count) + " " + labels["issues"],
+        })
+    return items
+
+
+def build_sections(labels, docs, apis, created, checked):
+    doc_notes = sum(int(item["notes"]) for item in docs)
+    api_notes = sum(int(item["notes"]) for item in apis)
+    doc_rows = [{
+        "title": item.get("title") or "",
+        "category": cat_of(item, labels),
+        "notes": int(item["notes"]),
+    } for item in sorted(docs, key=lambda row: (-int(row["notes"]), row.get("title") or ""))]
+    api_rows = [{
+        "name": item.get("service") or item.get("path") or labels["unknown"],
+        "category": cat_of(item, labels),
+        "method": item.get("method") or "",
+        "path": item.get("path") or "",
+        "notes": int(item["notes"]),
+    } for item in sorted(apis, key=lambda row: (-int(row["notes"]), row.get("service") or ""))]
+    created_rows = [{
+        "iid": int(item["iid"]),
+        "title": item.get("title") or "",
+    } for item in sorted(created, key=lambda row: int(row["iid"]))]
+    checked_rows = [{
+        "iid": int(item["iid"]),
+        "title": item.get("title") or "",
+        "state": item.get("state") or "",
+        "state_label": state_label(labels, item.get("state") or ""),
+    } for item in sorted(checked, key=lambda row: int(row["iid"]))]
+
+    def total_pair(count, noun, notes=None):
+        if not count:
+            return None
+        text = labels["total"] + ": " + str(count) + " " + noun
+        if notes is not None:
+            text += " - " + str(notes) + " " + labels["comments"]
+        return text
+
+    return [
+        {"id": "docs", "tone": "docs", "title": labels["section1"], "kind": "docs",
+         "total": total_pair(len(docs), labels["documents"], doc_notes), "rows": doc_rows},
+        {"id": "apis", "tone": "apis", "title": labels["section2"], "kind": "apis",
+         "total": total_pair(len(apis), labels["endpoints"], api_notes), "rows": api_rows},
+        {"id": "created", "tone": "created", "title": labels["section3"], "kind": "created",
+         "total": total_pair(len(created), labels["issues"]), "rows": created_rows},
+        {"id": "checked", "tone": "checked", "title": labels["section4"], "kind": "checked",
+         "total": total_pair(len(checked), labels["issues"]), "rows": checked_rows},
+    ]
+
+
+def assemble(labels, title, doc_title, when, lines_before, docs, apis, created, checked, order, per_day, source):
+    doc_notes = sum(int(item["notes"]) for item in docs)
+    api_notes = sum(int(item["notes"]) for item in apis)
+    return {
+        "doc_title": doc_title,
+        "title": title,
+        "when": when,
+        "lines_before": lines_before,
+        "category_lines": category_line_items(docs, apis, labels, order),
+        "summary_title": labels["summary"],
+        "summary": summary_items(labels, len(docs), doc_notes, len(apis), api_notes, len(created), len(checked)),
+        "empty_label": labels["empty"],
+        "per_day_title": labels["summaryPerDay"],
+        "per_day": per_day,
+        "sections": build_sections(labels, docs, apis, created, checked),
+        "source": source,
+        "nav": {
+            "docs": labels["summaryDocs"],
+            "apis": labels["summaryApis"],
+            "created": labels["summaryCreated"],
+            "checked": labels["summaryChecked"],
+        },
+        "labels": labels,
+    }
+
+
+def model_for_day(payload, cfg):
+    labels = cfg["labels"]
+    docs = [{
+        "title": row.get("title") or "",
+        "category": row.get("category") or labels["categoryOther"],
+        "notes": int(row.get("noteCount") or 0),
+    } for row in as_list(payload.get("documents"))]
+    apis = [{
+        "method": row.get("method") or "",
+        "path": row.get("path") or "",
+        "service": row.get("service") or "",
+        "category": row.get("category") or labels["categoryOther"],
+        "notes": int(row.get("noteCount") or 0),
+    } for row in as_list(payload.get("endpoints"))]
+    created = [{
+        "iid": int(row.get("iid") or 0),
+        "title": row.get("title") or "",
+        "state": row.get("state") or "",
+    } for row in as_list(payload.get("created"))]
+    checked = [{
+        "iid": int(row.get("iid") or 0),
+        "title": row.get("title") or "",
+        "state": row.get("state") or "",
+    } for row in as_list(payload.get("checked"))]
+    date = payload.get("date") or ""
+    window = labels["windowLine"].replace("{from}", payload.get("windowFrom") or "").replace("{to}", payload.get("windowTo") or "")
+    return assemble(
+        labels=labels,
+        title=labels["reportTitle"],
+        doc_title=labels["reportTitle"] + " - " + date,
+        when=date,
+        lines_before=[window],
+        docs=docs,
+        apis=apis,
+        created=created,
+        checked=checked,
+        order=category_order(cfg),
+        per_day=None,
+        source=labels["sourceLine"],
+    )
+
+
+def iter_days(start, end):
+    day = start
+    while day <= end:
+        yield day
+        day += timedelta(days=1)
+
+
+def per_day_rows(labels, start, end, stored_set, stats):
+    weekdays = labels.get("weekdayNames") or {}
+    rows = []
+    for day in iter_days(start, end):
+        key = day.strftime("%Y-%m-%d")
+        name = weekdays.get(str(day.weekday())) or labels["unknown"]
+        if key not in stored_set:
+            rows.append({"name": name, "date": key, "no_data": True})
+            continue
+        row = (stats or {}).get(key) or {}
+        counts = {
+            "docs": int(row.get("docs") or 0),
+            "doc_notes": int(row.get("docNotes") or 0),
+            "apis": int(row.get("apis") or 0),
+            "api_notes": int(row.get("apiNotes") or 0),
+            "created": int(row.get("created") or 0),
+            "checked": int(row.get("checked") or 0),
+        }
+        if not (counts["docs"] or counts["apis"] or counts["created"] or counts["checked"]):
+            continue
+        counts.update({"name": name, "date": key, "no_data": False})
+        rows.append(counts)
+    return rows
+
+
+def model_for_range(labels, kind, start_s, end_s, clocks, missing, docs, apis, created, checked,
+                    stats, stored_set, span_days, start, end, order):
+    titles = {"week": labels["weekTitle"], "month": labels["monthTitle"], "range": labels["rangeTitle"]}
+    title = titles.get(kind, labels["rangeTitle"])
+    lines = [labels["rangeDays"].replace("{from}", start_s).replace("{to}", end_s)]
+    if len(clocks) == 1:
+        clock_from, clock_to = next(iter(clocks))
+        lines.append(labels["rangeHours"].replace("{from}", clock_from).replace("{to}", clock_to))
+    if missing:
+        lines.append(labels["missingDays"].replace("{days}", ", ".join(missing)))
+    doc_list = list(docs.values())
+    api_list = list(apis.values())
+    created_list = [{"iid": iid, "title": item.get("title") or "", "state": item.get("state") or ""} for iid, item in created.items()]
+    checked_list = [{"iid": iid, "title": item.get("title") or "", "state": item.get("state") or ""} for iid, item in checked.items()]
+    per_day = None
+    if span_days > 1:
+        per_day = per_day_rows(labels, start, end, stored_set, stats)
+    return assemble(
+        labels=labels,
+        title=title,
+        doc_title=title + " - " + start_s + " " + end_s,
+        when=start_s + " — " + end_s,
+        lines_before=lines,
+        docs=doc_list,
+        apis=api_list,
+        created=created_list,
+        checked=checked_list,
+        order=order,
+        per_day=per_day,
+        source=labels["sourceDb"],
+    )
+
+
+def shell(title, body, with_script=True):
+    script = "<script>" + SCRIPT + "</script>" if with_script else ""
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="fa" dir="rtl">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<meta name="robots" content="noindex">\n'
+        "<title>" + e(title) + "</title>\n"
+        "<style>\n" + STYLES + "\n</style>\n"
+        "</head>\n<body>\n<main class=\"page\">\n"
+        + body +
+        "\n</main>\n" + script + "\n</body>\n</html>\n"
+    )
+
+
+def render_cats(lines):
+    if not lines:
+        return ""
+    items = "".join(
+        '<li class="cat tone-' + e(line["tone"]) + '">' + e(line["text"]) + "</li>"
+        for line in lines
+    )
+    return '<ul class="cats">' + items + "</ul>"
+
+
+def render_header(model):
+    meta = "".join('<p class="meta-line">' + e(line) + "</p>" for line in model["lines_before"])
+    when = '<p class="when" dir="ltr">' + e(model["when"]) + "</p>" if model["when"] else ""
+    return (
+        '<header class="mast">'
+        '<div class="mast-top"><p class="kicker">' + e(UI["kicker"]) + "</p>"
+        '<a class="index-link" href="index.html">' + e(UI["back"]) + "</a></div>"
+        "<h1>" + e(model["title"]) + "</h1>"
+        + when + meta + render_cats(model["category_lines"]) +
+        "</header>"
+    )
+
+
+def render_nav(model):
+    links = [('<a href="#summary">' + e(model["summary_title"]) + "</a>")]
+    if model["per_day"] is not None:
+        links.append('<a href="#days">' + e(model["per_day_title"]) + "</a>")
+    for section in model["sections"]:
+        links.append('<a href="#' + e(section["id"]) + '">' + e(model["nav"][section["id"]]) + "</a>")
+    return '<nav class="jump">' + "".join(links) + "</nav>"
+
+
+def render_summary(model):
+    if not model["summary"]:
+        body = '<p class="empty">' + e(model["empty_label"]) + "</p>"
+    else:
+        cards = []
+        for item in model["summary"]:
+            cards.append(
+                '<a class="stat tone-' + e(item["tone"]) + '" href="' + e(item["href"]) + '">'
+                '<span class="stat-label">' + e(item["label"]) + "</span>"
+                '<span class="stat-value">' + str(int(item["value"])) + "</span>"
+                '<span class="stat-detail">' + e(item["detail"]) + "</span></a>"
+            )
+        body = '<div class="stats">' + "".join(cards) + "</div>"
+    return '<section class="block" id="summary"><h2>' + e(model["summary_title"]) + "</h2>" + body + "</section>"
+
+
+def num_cell(value):
+    number = int(value or 0)
+    if number <= 0:
+        return "<td></td>"
+    return '<td class="num">' + str(number) + "</td>"
+
+
+def activity(row):
+    return int(row["docs"]) + int(row["apis"]) + int(row["created"]) + int(row["checked"])
+
+
+def render_per_day(model):
+    rows = model["per_day"]
+    if rows is None:
+        return ""
+    labels = model["labels"]
+    if not rows:
+        body = '<p class="empty">' + e(model["empty_label"]) + "</p>"
+    else:
+        peak = max((activity(row) for row in rows if not row["no_data"]), default=0)
+        body_rows = []
+        for row in rows:
+            if row["no_data"]:
+                body_rows.append(
+                    '<tr class="missing"><td><div class="day-name">' + e(row["name"]) + "</div></td>"
+                    '<td class="date" dir="ltr">' + e(row["date"]) + "</td>"
+                    '<td colspan="6">' + e(UI["noData"]) + "</td></tr>"
+                )
+                continue
+            pct = 0 if peak <= 0 else round(100 * activity(row) / peak)
+            bar = '<span class="bar" aria-hidden="true"><span style="width:' + str(pct) + '%"></span></span>' if pct else ""
+            body_rows.append(
+                "<tr><td><div class=\"day-name\">" + e(row["name"]) + "</div>" + bar + "</td>"
+                '<td class="date" dir="ltr">' + e(row["date"]) + "</td>"
+                + num_cell(row["docs"]) + num_cell(row["doc_notes"])
+                + num_cell(row["apis"]) + num_cell(row["api_notes"])
+                + num_cell(row["created"]) + num_cell(row["checked"])
+                + "</tr>"
+            )
+        headers = "".join(
+            "<th>" + e(label) + "</th>"
+            for label in (
+                UI["colDay"], UI["colDate"], labels["documents"], UI["colDocNotes"],
+                labels["endpoints"], UI["colApiNotes"], UI["colCreated"], UI["colChecked"],
+            )
+        )
+        body = (
+            '<div class="table-wrap"><table><thead><tr>' + headers + "</tr></thead><tbody>"
+            + "".join(body_rows) + "</tbody></table></div>"
+        )
+    return (
+        '<section class="block" id="days"><h2>' + e(model["per_day_title"]) + "</h2>"
+        + body + "</section>"
+    )
+
+
+def method_badge(method):
+    if not method:
+        return ""
+    key = method.upper()
+    css = key.lower() if key in {"GET", "POST", "PUT", "PATCH", "DELETE"} else "other"
+    return '<span class="verb ' + css + '" dir="ltr">' + e(method) + "</span>"
+
+
+def state_pill(state, label):
+    tone = "open" if state == "opened" else "closed" if state == "closed" else "unknown"
+    return '<span class="pill ' + tone + '">' + e(label) + "</span>"
+
+
+def wrap_table(headers, body_rows):
+    return (
+        '<div class="table-wrap" data-filter-wrap><table data-filter><thead><tr>'
+        + headers + "</tr></thead><tbody>" + "".join(body_rows) + "</tbody></table>"
+        '<p class="filter-empty" data-filter-empty hidden>' + e(UI["filterEmpty"]) + "</p></div>"
+    )
+
+
+def render_table(section, labels):
+    kind = section["kind"]
+    if kind == "docs":
+        headers = "<th>" + e(UI["colTitle"]) + "</th><th>" + e(UI["colCategory"]) + "</th><th>" + e(labels["comments"]) + "</th>"
+        rows = [
+            "<tr><td>" + e(row["title"]) + "</td><td>" + e(row["category"]) + "</td>"
+            '<td class="num">' + str(int(row["notes"])) + "</td></tr>"
+            for row in section["rows"]
+        ]
+    elif kind == "apis":
+        headers = (
+            "<th>" + e(UI["colName"]) + "</th><th>" + e(UI["colCategory"]) + "</th><th>"
+            + e(UI["colEndpoint"]) + "</th><th>" + e(labels["comments"]) + "</th>"
+        )
+        rows = []
+        for row in section["rows"]:
+            endpoint = method_badge(row["method"])
+            if row["path"]:
+                endpoint += '<code dir="ltr">' + e(row["path"]) + "</code>"
+            rows.append(
+                "<tr><td>" + e(row["name"]) + "</td><td>" + e(row["category"]) + "</td><td class=\"endpoint\">"
+                + endpoint + '</td><td class="num">' + str(int(row["notes"])) + "</td></tr>"
+            )
+    elif kind == "created":
+        headers = "<th>" + e(UI["colIid"]) + "</th><th>" + e(UI["colTitle"]) + "</th>"
+        rows = [
+            '<tr><td class="iid"><span dir="ltr">#' + str(int(row["iid"])) + "</span></td><td>"
+            + e(row["title"]) + "</td></tr>"
+            for row in section["rows"]
+        ]
+    else:
+        headers = "<th>" + e(UI["colIid"]) + "</th><th>" + e(UI["colTitle"]) + "</th><th>" + e(labels["state"]) + "</th>"
+        rows = [
+            '<tr><td class="iid"><span dir="ltr">#' + str(int(row["iid"])) + "</span></td><td>"
+            + e(row["title"]) + "</td><td>" + state_pill(row["state"], row["state_label"]) + "</td></tr>"
+            for row in section["rows"]
+        ]
+    return wrap_table(headers, rows)
+
+
+def render_sections(model):
+    chunks = []
+    for section in model["sections"]:
+        if section["rows"]:
+            content = ""
+            if section["total"]:
+                content += '<p class="total">' + e(section["total"]) + "</p>"
+            content += render_table(section, model["labels"])
+        else:
+            content = '<p class="empty">' + e(model["empty_label"]) + "</p>"
+        chunks.append(
+            '<section class="block" id="' + e(section["id"]) + '"><h2><span class="mark tone-'
+            + e(section["tone"]) + '"></span>' + e(section["title"]) + "</h2>" + content + "</section>"
+        )
+    return "".join(chunks)
+
+
+def render_page(model):
+    has_rows = any(section["rows"] for section in model["sections"])
+    search = ""
+    if has_rows:
+        search = (
+            '<div class="search"><label for="q">' + e(UI["searchLabel"]) + "</label>"
+            '<input id="q" data-search type="search" placeholder="' + e(UI["searchPlaceholder"])
+            + '" autocomplete="off"></div>'
+        )
+    body = (
+        render_header(model)
+        + render_nav(model)
+        + render_summary(model)
+        + render_per_day(model)
+        + search
+        + render_sections(model)
+        + '<p class="source">' + e(model["source"]) + "</p>"
+    )
+    return shell(model["doc_title"], body, with_script=has_rows)
+
+
+def describe_report(path):
+    name = path.name
+    if not name.startswith("report-") or not name.endswith(".html"):
+        return None
+    stem = name[len("report-"):-len(".html")]
+    if stem.startswith("week-"):
+        kind, rest, kind_label = "week", stem[len("week-"):], UI["kindWeek"]
+    elif stem.startswith("month-"):
+        kind, rest, kind_label = "month", stem[len("month-"):], UI["kindMonth"]
+    elif stem.startswith("range-"):
+        kind, rest, kind_label = "range", stem[len("range-"):], UI["kindRange"]
+    else:
+        kind, rest, kind_label = "day", stem, UI["kindDay"]
+    if "_" in rest:
+        start, end = rest.split("_", 1)
+        label = start + " — " + end
+        sort_key = end
+    else:
+        label = rest
+        sort_key = rest
+    return {"href": name, "kind": kind, "kind_label": kind_label, "label": label, "sort": sort_key}
+
+
+def render_index(entries):
+    if not entries:
+        listing = '<p class="empty">' + e(UI["indexEmpty"]) + "</p>"
+    else:
+        cards = []
+        for entry in entries:
+            cards.append(
+                '<a class="entry" href="' + e(entry["href"]) + '">'
+                '<span class="kind tone-' + e(entry["kind"]) + '">' + e(entry["kind_label"]) + "</span>"
+                '<span class="entry-label" dir="ltr">' + e(entry["label"]) + "</span></a>"
+            )
+        listing = '<div class="entries">' + "".join(cards) + "</div>"
+    body = (
+        '<header class="mast"><p class="kicker">' + e(UI["kicker"]) + "</p>"
+        "<h1>" + e(UI["indexTitle"]) + "</h1>"
+        '<p class="meta-line">' + e(UI["indexLead"]) + "</p></header>"
+        + listing
+    )
+    return shell(UI["indexTitle"], body, with_script=False)
+
+
+def write_index(directory):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for path in directory.glob("report-*.html"):
+        item = describe_report(path)
+        if item:
+            entries.append(item)
+    entries.sort(key=lambda item: (item["sort"], item["href"]), reverse=True)
+    dest = directory / "index.html"
+    dest.write_text(render_index(entries), encoding="utf-8")
+    return dest
+
+
+def main(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--json", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--config")
+    args = parser.parse_args(argv)
+    cfg = json.loads(Path(args.config or default_config()).read_text(encoding="utf-8"))
+    payload = json.loads(Path(args.json).read_text(encoding="utf-8"))
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render_page(model_for_day(payload, cfg)), encoding="utf-8")
+    write_index(out.parent)
+    print("[page] " + str(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

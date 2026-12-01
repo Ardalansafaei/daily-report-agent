@@ -12,6 +12,7 @@ Source: the GitLab contribution-events API for the token owner. Every GitLab cal
 goes through tools\gitlab.ps1 and is a GET; nothing is written to GitLab.
 Persian labels live in ..\config\report-config.json so this file stays ASCII-only
 (Windows PowerShell 5.1 reads BOM-less scripts as ANSI).
+The text file stays next to a self-contained HTML page (tools\report_page.py).
 #>
 [CmdletBinding()]
 param(
@@ -459,6 +460,19 @@ $dbPath = Join-Path $root '.data\reports.db'
 & python $storePy save --db $dbPath --json $payloadFile
 if ($LASTEXITCODE -ne 0) {
   [Console]::Error.WriteLine('[warn] local report database was not updated')
+}
+
+if (-not $NoWrite) {
+  $pagePy = Join-Path $AgentDir 'tools\report_page.py'
+  $pageOut = [IO.Path]::ChangeExtension($Out, '.html')
+  & python $pagePy --json $payloadFile --config $ConfigPath --out $pageOut
+  if ($LASTEXITCODE -ne 0) {
+    [Console]::Error.WriteLine('[warn] html page was not written')
+  }
+  else {
+    [Console]::Error.WriteLine('[page] ' + $pageOut)
+    Write-Output ('[page] ' + $pageOut)
+  }
 }
 
 Write-Output ('[report] ' + $Out)

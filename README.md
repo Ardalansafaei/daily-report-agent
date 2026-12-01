@@ -11,6 +11,7 @@
 | `config/report-config.json` | برچسب‌های فارسی و نشانه‌های تشخیص نوع کامنت. |
 | `tools/daily-report.ps1` | جمع‌آوری گزارش روز و ذخیره‌ی آن در پایگاه محلی (فقط خواندن از گیت‌لب). |
 | `tools/report_store.py` | نگهداری روزها و ساخت گزارش هفتگی یا ماهانه از پایگاه محلی. |
+| `tools/report_page.py` | ساخت صفحهٔ وب گزارش از همان عددها. |
 
 ## استفاده
 
@@ -22,7 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\daily-report.ps1 -Date
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\daily-report.ps1 -Date 2026-10-20 -From 09:00 -To 18:00
 ```
 
-مسیر گزارش روی ترمینال چاپ می‌شود و متن در `.tmp/daily-report/report-<date>.txt` ذخیره می‌شود. همان روز در `.data/reports.db` هم می‌ماند تا گزارش هفتگی و ماهانه بدون خواندن دوبارهٔ گیت‌لب ساخته شود.
+صفحهٔ گزارش در `.tmp/daily-report/report-<date>.html` ساخته می‌شود و مسیرش روی ترمینال با `[page]` چاپ می‌شود. فایل متنی کنار همان صفحه هم می‌ماند. همان روز در `.data/reports.db` ذخیره می‌شود تا گزارش هفتگی و ماهانه بدون خواندن دوبارهٔ گیت‌لب ساخته شود.
 
 ## نکته‌های امنیتی
 
