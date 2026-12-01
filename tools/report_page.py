@@ -9,6 +9,8 @@ import tempfile
 from datetime import timedelta
 from pathlib import Path
 
+from send_report import attachment_filename
+
 UI = {
     "kicker": "QA اقامتگاه",
     "indexTitle": "گزارش‌ها",
@@ -16,6 +18,15 @@ UI = {
     "indexEmpty": "هنوز گزارشی ساخته نشده است.",
     "back": "فهرست گزارش‌ها",
     "pdf": "خروجی PDF",
+    "telegram": "ارسال به تلگرام",
+    "telegramSending": "در حال ارسال...",
+    "telegramSent": "به تلگرام ارسال شد",
+    "telegramFailed": "ارسال نشد",
+    "givenName": "نام",
+    "familyName": "نام خانوادگی",
+    "username": "نام کاربری",
+    "email": "ایمیل",
+    "userId": "شناسه",
     "searchLabel": "جستجو",
     "searchPlaceholder": "عنوان، مسیر یا شماره",
     "filterEmpty": "در این بخش چیزی با این جستجو پیدا نشد.",
@@ -96,6 +107,20 @@ body {
   box-shadow: 0 8px 18px rgba(8, 20, 48, .22);
 }
 .pdf-btn:hover { background: #f4f7ff; }
+.tg-btn { background: #229ed9; color: #fff; }
+.tg-btn:hover { background: #1b8ec4; }
+.tg-btn:disabled { opacity: .7; cursor: wait; }
+.who {
+  display: flex; align-items: center; gap: .85rem;
+  margin-top: .9rem; padding: .75rem .9rem;
+  background: rgba(255,255,255,.16); border-radius: 16px;
+}
+.who img { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; background: #fff; }
+.who-grid { display: grid; grid-template-columns: auto auto; gap: .15rem 1.2rem; }
+.who-item { display: flex; gap: .4rem; align-items: baseline; }
+.who-label { color: rgba(255,255,255,.75); font-size: .78rem; }
+.who-value { font-weight: 700; }
+.who a { color: #fff; }
 .mast h1, .mast .when { color: #fff; }
 h1 { margin: .25rem 0 .1rem; font-size: 1.7rem; line-height: 1.35; font-weight: 700; }
 h2 { margin: 0 0 .55rem; font-size: 1.12rem; display: flex; align-items: center; gap: .5rem; }
@@ -208,7 +233,9 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid 
 @media print {
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { background: white; }
-  .pdf-btn, .jump, .search, .index-link { display: none !important; }
+  .pdf-btn, .tg-btn, .jump, .search, .index-link { display: none !important; }
+  .who { background: #e7f6f2 !important; color: #142033 !important; }
+  .who-label, .who-value, .who a { color: #142033 !important; }
   .page { width: auto; margin: 0; }
   .mast, .stat, .table-wrap, .entry { box-shadow: none; }
   table { min-width: 0; }
@@ -218,10 +245,28 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid 
 
 SCRIPT = """
 (function () {
+  var reportFile = (location.pathname.split("/").pop() || "report.html").replace(/\\.html$/i, ".pdf");
   var pdf = document.querySelector("[data-pdf]");
-  if (pdf) {
-    var file = (location.pathname.split("/").pop() || "report.html").replace(/\\.html$/i, ".pdf");
-    pdf.setAttribute("href", file);
+  if (pdf) pdf.setAttribute("href", reportFile);
+  var telegram = document.querySelector("[data-telegram]");
+  if (telegram) {
+    telegram.addEventListener("click", function () {
+      telegram.disabled = true;
+      telegram.textContent = telegram.getAttribute("data-sending");
+      fetch("/api/send-telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file: reportFile })
+      }).then(function (res) { return res.json().then(function (data) { return { ok: res.ok && data.ok, error: data.error }; }); })
+        .then(function (data) {
+          telegram.disabled = false;
+          telegram.textContent = data.ok ? telegram.getAttribute("data-sent") : (data.error || telegram.getAttribute("data-failed"));
+        })
+        .catch(function () {
+          telegram.disabled = false;
+          telegram.textContent = telegram.getAttribute("data-failed");
+        });
+    });
   }
   var input = document.querySelector("[data-search]");
   if (!input) return;
@@ -444,7 +489,7 @@ def model_for_day(payload, cfg):
     } for row in as_list(payload.get("checked"))]
     date = payload.get("date") or ""
     window = labels["windowLine"].replace("{from}", payload.get("windowFrom") or "").replace("{to}", payload.get("windowTo") or "")
-    return assemble(
+    model = assemble(
         labels=labels,
         title=labels["reportTitle"],
         doc_title=labels["reportTitle"] + " - " + date,
@@ -458,6 +503,9 @@ def model_for_day(payload, cfg):
         per_day=None,
         source=labels["sourceLine"],
     )
+    model["profile"] = profile_from(payload.get("user")) or load_saved_profile()
+    model["pdf_name"] = attachment_filename(model["profile"], "روزانه", date)
+    return model
 
 
 def iter_days(start, end):
@@ -509,7 +557,7 @@ def model_for_range(labels, kind, start_s, end_s, clocks, missing, docs, apis, c
     per_day = None
     if span_days > 1:
         per_day = per_day_rows(labels, start, end, stored_set, stats)
-    return assemble(
+    model = assemble(
         labels=labels,
         title=title,
         doc_title=title + " - " + start_s + " " + end_s,
@@ -523,6 +571,10 @@ def model_for_range(labels, kind, start_s, end_s, clocks, missing, docs, apis, c
         per_day=per_day,
         source=labels["sourceDb"],
     )
+    model["profile"] = load_saved_profile()
+    kind_label = {"week": "هفتگی", "month": "ماهانه"}.get(kind, "بازه")
+    model["pdf_name"] = attachment_filename(model["profile"], kind_label, start_s + "_" + end_s)
+    return model
 
 
 def shell(title, body, with_script=True):
@@ -552,15 +604,84 @@ def render_cats(lines):
     return '<ul class="cats">' + items + "</ul>"
 
 
+def split_person_name(full):
+    parts = [part for part in (full or "").replace(".", " ").split() if part]
+    if len(parts) >= 2:
+        return " ".join(parts[:-1]), parts[-1]
+    return (full or "").strip(), ""
+
+
+def profile_from(raw):
+    if not isinstance(raw, dict):
+        return None
+    given, family = split_person_name(raw.get("name") or "")
+    profile = {
+        "given": given,
+        "family": family,
+        "username": raw.get("username") or "",
+        "email": raw.get("email") or raw.get("public_email") or "",
+        "id": raw.get("id") or "",
+        "webUrl": raw.get("webUrl") or raw.get("web_url") or "",
+        "avatarUrl": raw.get("avatarUrl") or raw.get("avatar_url") or "",
+    }
+    if not any((profile["given"], profile["family"], profile["username"])):
+        return None
+    return profile
+
+
+def load_saved_profile():
+    path = Path(__file__).resolve().parent.parent / ".data" / "profile.json"
+    if not path.is_file():
+        return None
+    try:
+        return profile_from(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def render_profile(profile):
+    if not profile:
+        return ""
+    avatar = ""
+    if profile.get("avatarUrl"):
+        avatar = '<img src="' + e(profile["avatarUrl"]) + '" alt="">'
+    rows = []
+    for label, value in (
+        (UI["givenName"], profile.get("given")),
+        (UI["familyName"], profile.get("family")),
+        (UI["username"], profile.get("username")),
+        (UI["email"], profile.get("email")),
+        (UI["userId"], profile.get("id")),
+    ):
+        if value in (None, ""):
+            continue
+        shown = e(value)
+        if label == UI["username"] and profile.get("webUrl"):
+            shown = '<a href="' + e(profile["webUrl"]) + '" dir="ltr">' + shown + "</a>"
+        elif label in (UI["username"], UI["email"], UI["userId"]):
+            shown = '<span dir="ltr">' + shown + "</span>"
+        rows.append('<div class="who-item"><span class="who-label">' + e(label) + '</span><strong class="who-value">' + shown + "</strong></div>")
+    if not rows and not avatar:
+        return ""
+    return '<div class="who">' + avatar + '<div class="who-grid">' + "".join(rows) + "</div></div>"
+
+
 def render_header(model):
     meta = "".join('<p class="meta-line">' + e(line) + "</p>" for line in model["lines_before"])
     when = '<p class="when" dir="ltr">' + e(model["when"]) + "</p>" if model["when"] else ""
     return (
         '<header class="mast">'
         '<div class="mast-top"><p class="kicker">' + e(UI["kicker"]) + "</p>"
-        '<div class="mast-actions"><a class="pdf-btn" data-pdf href="#">' + e(UI["pdf"]) + "</a>"
+        '<div class="mast-actions">'
+        '<a class="pdf-btn" data-pdf href="#" download="' + e(model.get("pdf_name") or "report.pdf") + '">' + e(UI["pdf"]) + "</a>"
+        '<button type="button" class="pdf-btn tg-btn" data-telegram'
+        ' data-sending="' + e(UI["telegramSending"]) + '"'
+        ' data-sent="' + e(UI["telegramSent"]) + '"'
+        ' data-failed="' + e(UI["telegramFailed"]) + '">'
+        + e(UI["telegram"]) + "</button>"
         '<a class="index-link" href="index.html">' + e(UI["back"]) + "</a></div></div>"
-        "<h1>" + e(model["title"]) + "</h1>"
+        + render_profile(model.get("profile"))
+        + "<h1>" + e(model["title"]) + "</h1>"
         + when + meta + render_cats(model["category_lines"]) +
         "</header>"
     )
@@ -842,6 +963,11 @@ def write_pdf(html_path):
         shutil.rmtree(profile, ignore_errors=True)
     if pdf_path.is_file() and pdf_path.stat().st_size > 1000:
         print("[pdf] " + str(pdf_path))
+        try:
+            from send_report import deliver
+            deliver(pdf_path, via="telegram")
+        except Exception:
+            print("[warn] report was not sent")
         return pdf_path
     return None
 

@@ -444,10 +444,23 @@ $storeChecked = @($checkedItems | ForEach-Object {
   if ($stateMap.ContainsKey($iid)) { $st = [string]$stateMap[$iid] }
   [pscustomobject]@{ iid = [int]$_.Iid; title = [string]$_.Title; state = $st }
 })
+$profile = [pscustomobject]@{
+  name = [string]$meObj.name
+  username = [string]$meObj.username
+  email = [string]$meObj.email
+  id = [int]$meObj.id
+  webUrl = [string]$meObj.web_url
+  avatarUrl = [string]$meObj.avatar_url
+}
+$profileFile = Join-Path $root '.data\profile.json'
+$profileDir = Split-Path -Parent $profileFile
+if (-not (Test-Path -LiteralPath $profileDir)) { New-Item -ItemType Directory -Path $profileDir | Out-Null }
+[IO.File]::WriteAllText($profileFile, ($profile | ConvertTo-Json -Compress), $utf8)
 $payload = [pscustomobject]@{
   date = $Date
   windowFrom = $From
   windowTo = $To
+  user = $profile
   documents = $storeDocs
   endpoints = $storeApis
   created = $storeCreated
