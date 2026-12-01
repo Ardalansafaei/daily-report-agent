@@ -2,7 +2,10 @@
 # Numbers and sentences come from the same data as the text report.
 import argparse
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 from datetime import timedelta
 from pathlib import Path
 
@@ -12,6 +15,7 @@ UI = {
     "indexLead": "صفحه‌های ساخته‌شده روی همین رایانه",
     "indexEmpty": "هنوز گزارشی ساخته نشده است.",
     "back": "فهرست گزارش‌ها",
+    "pdf": "خروجی PDF",
     "searchLabel": "جستجو",
     "searchPlaceholder": "عنوان، مسیر یا شماره",
     "filterEmpty": "در این بخش چیزی با این جستجو پیدا نشد.",
@@ -35,26 +39,29 @@ UI = {
 
 STYLES = """
 :root {
-  --bg: #efeae2;
-  --card: #fffdf8;
-  --ink: #241f1a;
-  --muted: #6d655c;
-  --line: #e5ddd0;
-  --accent: #0f6a56;
-  --docs: #0f6a56;
-  --apis: #1f4e86;
-  --created: #8a5a16;
-  --checked: #7d3a49;
-  --doc-soft: #e7f3ef;
-  --api-soft: #e7f0f8;
-  --shadow: 0 1px 0 rgba(36, 31, 26, .04), 0 10px 28px rgba(36, 31, 26, .05);
+  --bg: #e7eefb;
+  --card: #ffffff;
+  --ink: #142033;
+  --muted: #53657f;
+  --line: #d3e0f2;
+  --accent: #0c8f78;
+  --docs: #0c8f78;
+  --apis: #2563eb;
+  --created: #e08a00;
+  --checked: #e11d48;
+  --doc-soft: #dff8f3;
+  --api-soft: #e5edff;
+  --created-soft: #fff3d8;
+  --checked-soft: #ffe6ec;
+  --shadow: 0 12px 32px rgba(20, 52, 110, .1);
 }
 * { box-sizing: border-box; }
 html { color-scheme: light; }
 body {
   margin: 0;
   background:
-    radial-gradient(1200px 420px at 100% -10%, rgba(15, 106, 86, .08), transparent 60%),
+    radial-gradient(880px 420px at 100% -12%, rgba(12, 143, 120, .22), transparent 58%),
+    radial-gradient(760px 380px at 0% -8%, rgba(37, 99, 235, .18), transparent 52%),
     var(--bg);
   color: var(--ink);
   font-family: Tahoma, "Segoe UI", sans-serif;
@@ -68,32 +75,47 @@ body {
   box-shadow: var(--shadow);
 }
 .mast {
-  border-inline-start: 6px solid var(--accent);
-  border-radius: 18px;
+  background: linear-gradient(128deg, #087a68 0%, #1d4ed8 62%, #6d28d9 130%);
+  color: #fff;
+  border: none;
+  border-radius: 22px;
   padding: 1.25rem 1.4rem 1.15rem;
 }
 .mast-top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.mast-actions { display: flex; align-items: center; gap: .5rem; }
 .kicker {
   margin: 0;
-  color: var(--accent);
+  color: #d8fff6;
   font-size: .78rem;
   font-weight: 700;
 }
+.pdf-btn {
+  display: inline-flex; align-items: center; text-decoration: none; cursor: pointer;
+  background: #fff; color: #1d4ed8; font: inherit; font-size: .9rem; font-weight: 700;
+  border: 0; border-radius: 999px; padding: .45rem 1rem;
+  box-shadow: 0 8px 18px rgba(8, 20, 48, .22);
+}
+.pdf-btn:hover { background: #f4f7ff; }
+.mast h1, .mast .when { color: #fff; }
 h1 { margin: .25rem 0 .1rem; font-size: 1.7rem; line-height: 1.35; font-weight: 700; }
 h2 { margin: 0 0 .55rem; font-size: 1.12rem; display: flex; align-items: center; gap: .5rem; }
 .when { margin: 0; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
 .meta-line { margin: .15rem 0 0; color: var(--muted); }
-.index-link { color: var(--accent); text-decoration: none; font-size: .85rem; }
-.index-link:hover { text-decoration: underline; }
+.mast .meta-line { color: rgba(255,255,255,.88); }
+.index-link {
+  color: #fff; text-decoration: none; font-size: .85rem;
+  border: 1px solid rgba(255,255,255,.5); border-radius: 999px; padding: .38rem .75rem;
+}
+.index-link:hover { background: rgba(255,255,255,.14); }
 .cats { display: flex; flex-wrap: wrap; gap: .45rem; list-style: none; padding: 0; margin: .9rem 0 0; }
-.cat { border-radius: 999px; padding: .28rem .75rem; font-size: .9rem; background: var(--card); border: 1px solid var(--line); }
-.cat.tone-api { background: var(--api-soft); border-color: transparent; }
-.cat.tone-doc { background: var(--doc-soft); border-color: transparent; }
+.cat { border-radius: 999px; padding: .28rem .75rem; font-size: .9rem; background: rgba(255,255,255,.16); color: #fff; border: 0; }
+.cat.tone-api { background: rgba(255,255,255,.28); }
+.cat.tone-doc { background: rgba(255,255,255,.16); }
 .jump {
   position: sticky; top: 0; z-index: 3;
   display: flex; flex-wrap: wrap; gap: .4rem;
   margin: 1rem 0 .25rem; padding: .55rem 0;
-  background: rgba(239, 234, 226, .92);
+  background: rgba(231, 238, 251, .94);
 }
 .jump a {
   text-decoration: none; color: var(--ink); background: var(--card);
@@ -113,10 +135,14 @@ h2 { margin: 0 0 .55rem; font-size: 1.12rem; display: flex; align-items: center;
   text-decoration: none; color: inherit; border-radius: 16px;
   padding: .9rem 1rem 1rem; border-block-end: 3px solid var(--accent);
 }
-.stat.tone-docs { border-block-end-color: var(--docs); }
-.stat.tone-apis { border-block-end-color: var(--apis); }
-.stat.tone-created { border-block-end-color: var(--created); }
-.stat.tone-checked { border-block-end-color: var(--checked); }
+.stat.tone-docs { background: linear-gradient(180deg, var(--doc-soft), #fff 68%); border-block-end-color: var(--docs); }
+.stat.tone-apis { background: linear-gradient(180deg, var(--api-soft), #fff 68%); border-block-end-color: var(--apis); }
+.stat.tone-created { background: linear-gradient(180deg, var(--created-soft), #fff 68%); border-block-end-color: var(--created); }
+.stat.tone-checked { background: linear-gradient(180deg, var(--checked-soft), #fff 68%); border-block-end-color: var(--checked); }
+.stat.tone-docs .stat-value { color: var(--docs); }
+.stat.tone-apis .stat-value { color: var(--apis); }
+.stat.tone-created .stat-value { color: var(--created); }
+.stat.tone-checked .stat-value { color: var(--checked); }
 .stat-label { color: var(--muted); font-size: .85rem; }
 .stat-value { font-size: 2rem; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .stat-detail { color: var(--muted); font-size: .82rem; }
@@ -134,13 +160,13 @@ h2 { margin: 0 0 .55rem; font-size: 1.12rem; display: flex; align-items: center;
 .table-wrap { overflow-x: auto; border-radius: 14px; }
 table { width: 100%; border-collapse: collapse; min-width: 680px; }
 th, td { padding: .55rem .75rem; text-align: start; vertical-align: middle; border-bottom: 1px solid var(--line); }
-th { font-size: .78rem; color: var(--muted); background: #f6f2ea; font-weight: 700; }
+th { font-size: .78rem; color: #3d5270; background: #e7f0fc; font-weight: 700; }
 tr:last-child td { border-bottom: 0; }
-tbody tr:hover td { background: #fbf8f3; }
+tbody tr:hover td { background: #f3f7fd; }
 td.num, th.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .date { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .day-name { font-weight: 700; }
-.bar { display: block; height: 4px; margin-top: .3rem; background: #efe8dc; border-radius: 99px; overflow: hidden; max-width: 7.5rem; }
+.bar { display: block; height: 4px; margin-top: .3rem; background: #d7e4f6; border-radius: 99px; overflow: hidden; max-width: 7.5rem; }
 .bar > span { display: block; height: 100%; background: var(--accent); }
 tr.missing td { color: var(--muted); }
 code {
@@ -172,22 +198,31 @@ code {
 .entry:hover { border-color: var(--accent); }
 .kind { font-size: .75rem; font-weight: 700; border-radius: 999px; padding: .12rem .6rem; background: var(--doc-soft); color: var(--docs); }
 .kind.tone-week { background: var(--api-soft); color: var(--apis); }
-.kind.tone-month { background: #fbf3e4; color: var(--created); }
-.kind.tone-range { background: #f8e9ec; color: var(--checked); }
+.kind.tone-month { background: var(--created-soft); color: var(--created); }
+.kind.tone-range { background: var(--checked-soft); color: var(--checked); }
 .entry-label { font-variant-numeric: tabular-nums; }
-a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-::selection { background: #d7efe8; }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection { background: #cfe0ff; }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+@page { size: A4; margin: 12mm; }
 @media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { background: white; }
-  .jump, .search, .index-link { display: none; }
+  .pdf-btn, .jump, .search, .index-link { display: none !important; }
   .page { width: auto; margin: 0; }
   .mast, .stat, .table-wrap, .entry { box-shadow: none; }
+  table { min-width: 0; }
+  .endpoint { white-space: normal; }
 }
 """
 
 SCRIPT = """
 (function () {
+  var pdf = document.querySelector("[data-pdf]");
+  if (pdf) {
+    var file = (location.pathname.split("/").pop() || "report.html").replace(/\\.html$/i, ".pdf");
+    pdf.setAttribute("href", file);
+  }
   var input = document.querySelector("[data-search]");
   if (!input) return;
   input.addEventListener("input", function () {
@@ -523,7 +558,8 @@ def render_header(model):
     return (
         '<header class="mast">'
         '<div class="mast-top"><p class="kicker">' + e(UI["kicker"]) + "</p>"
-        '<a class="index-link" href="index.html">' + e(UI["back"]) + "</a></div>"
+        '<div class="mast-actions"><a class="pdf-btn" data-pdf href="#">' + e(UI["pdf"]) + "</a>"
+        '<a class="index-link" href="index.html">' + e(UI["back"]) + "</a></div></div>"
         "<h1>" + e(model["title"]) + "</h1>"
         + when + meta + render_cats(model["category_lines"]) +
         "</header>"
@@ -707,7 +743,7 @@ def render_page(model):
         + render_sections(model)
         + '<p class="source">' + e(model["source"]) + "</p>"
     )
-    return shell(model["doc_title"], body, with_script=has_rows)
+    return shell(model["doc_title"], body, with_script=True)
 
 
 def describe_report(path):
@@ -768,6 +804,48 @@ def write_index(directory):
     return dest
 
 
+def find_edge():
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("msedge.exe"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ]
+    for path in candidates:
+        if path and Path(path).is_file():
+            return str(path)
+    return None
+
+
+def write_pdf(html_path):
+    html_path = Path(html_path)
+    pdf_path = html_path.with_suffix(".pdf")
+    edge = find_edge()
+    if not edge:
+        return None
+    profile = tempfile.mkdtemp(prefix="report-pdf-")
+    cmd = [
+        edge,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-pdf-header-footer",
+        "--user-data-dir=" + profile,
+        "--print-to-pdf=" + str(pdf_path.resolve()),
+        html_path.resolve().as_uri(),
+    ]
+    try:
+        subprocess.run(cmd, timeout=45, check=False, capture_output=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+    if pdf_path.is_file() and pdf_path.stat().st_size > 1000:
+        print("[pdf] " + str(pdf_path))
+        return pdf_path
+    return None
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", required=True)
@@ -780,6 +858,7 @@ def main(argv):
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_page(model_for_day(payload, cfg)), encoding="utf-8")
     write_index(out.parent)
+    write_pdf(out)
     print("[page] " + str(out))
     return 0
 

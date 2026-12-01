@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from report_page import model_for_range, render_page, write_index
+from report_page import model_for_range, render_page, write_index, write_pdf
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS days (
@@ -462,6 +462,7 @@ def main(argv):
         page_out = out.with_suffix(".html")
         page_out.write_text(page, encoding="utf-8")
         write_index(out.parent)
+        write_pdf(page_out)
         print("[report] " + str(out))
         print("[page] " + str(page_out))
         print("[store] days=%s missing=%s" % (stored, len(missing)))
