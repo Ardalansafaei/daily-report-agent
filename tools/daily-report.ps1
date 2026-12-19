@@ -226,8 +226,10 @@ foreach ($e in $events) {
       if (-not $key) { $key = 'note ' + $note.id }
       $service = Get-FieldValue $body $cfg.fields.serviceName
       $area = Get-AreaToken $body
+      $projId = [string]$e.project_id
+      $metaId = [string]$note.noteable_id
       if (-not $apiDocs.ContainsKey($key)) {
-        $apiDocs[$key] = [pscustomobject]@{ Service = $service; Method = $method; Path = $path; Count = 0; Page = $pageTitle; Area = $area }
+        $apiDocs[$key] = [pscustomobject]@{ Service = $service; Method = $method; Path = $path; Count = 0; Page = $pageTitle; Area = $area; ProjectId = $projId; MetaId = $metaId; DocTitle = '' }
       }
       $apiDocs[$key].Count++
       if ($service) { $apiDocs[$key].Service = $service }
@@ -235,6 +237,8 @@ foreach ($e in $events) {
       if ($path) { $apiDocs[$key].Path = $path }
       if ($area) { $apiDocs[$key].Area = $area }
       if ($pageTitle) { $apiDocs[$key].Page = $pageTitle }
+      if ($projId) { $apiDocs[$key].ProjectId = $projId }
+      if ($metaId) { $apiDocs[$key].MetaId = $metaId }
     }
     else { $otherWiki++ }
     continue
@@ -267,6 +271,75 @@ foreach ($e in $events) {
     }
     $checkedIssues[$key].Changed = $true
     continue
+  }
+}
+
+# ---------------------------------------------------------------- wiki titles for APIs
+
+function Get-WikiDocTitle([string]$Content) {
+  if (-not $Content) { return '' }
+  $text = $Content
+  if ($text -match '(?s)^---\r?\n.*?\r?\n---\r?\n') {
+    $text = $text.Substring($Matches[0].Length)
+  }
+  $hm = [regex]::Match($text, '(?m)^#{1,6}\s+(.+?)\s*$')
+  if (-not $hm.Success) { return '' }
+  $h = $hm.Groups[1].Value.Trim()
+  $storyPrefix = [char]0x06CC + [char]0x0648 + [char]0x0632 + [char]0x0631 + '\s*' + [char]0x0627 + [char]0x0633 + [char]0x062A + [char]0x0648 + [char]0x0631 + [char]0x06CC + '\s+'
+  $h = [regex]::Replace($h, '^' + $storyPrefix, '').Trim()
+  $h
+}
+
+if ($apiDocs.Count -gt 0) {
+  $wikiSlugMaps = @{}
+  $docTitleCache = @{}
+  foreach ($a in $apiDocs.Values) {
+    $pidKey = [string]$a.ProjectId
+    $midKey = [string]$a.MetaId
+    if (-not $pidKey -or -not $midKey) {
+      if ($a.Page) { $a.DocTitle = [string]$a.Page }
+      continue
+    }
+    $cacheKey = $pidKey + ':' + $midKey
+    if ($docTitleCache.ContainsKey($cacheKey)) {
+      $a.DocTitle = $docTitleCache[$cacheKey]
+      continue
+    }
+    if (-not $wikiSlugMaps.ContainsKey($pidKey)) {
+      $slugMap = @{}
+      $wFile = Join-Path $WorkDir ('wikis-' + $pidKey + '.json')
+      try {
+        Invoke-GitLabTool @('rest-get', '-ApiPath', "/api/v4/projects/$pidKey/wikis") $wFile | Out-Null
+        $wArr = [IO.File]::ReadAllText($wFile, $utf8) | ConvertFrom-Json
+        foreach ($w in $wArr) {
+          if ($w.wiki_page_meta_id -and $w.slug) {
+            $slugMap[[string]$w.wiki_page_meta_id] = [string]$w.slug
+          }
+        }
+      }
+      catch {
+        [Console]::Error.WriteLine('[warn] wiki list failed for project ' + $pidKey + ': ' + $_.Exception.Message)
+      }
+      $wikiSlugMaps[$pidKey] = $slugMap
+    }
+    $resolved = ''
+    $slugMapForProj = $wikiSlugMaps[$pidKey]
+    if ($slugMapForProj.ContainsKey($midKey)) {
+      $slug = $slugMapForProj[$midKey]
+      $pFile = Join-Path $WorkDir ('wiki-' + $midKey + '.json')
+      try {
+        $encSlug = [Uri]::EscapeDataString($slug)
+        Invoke-GitLabTool @('rest-get', '-ApiPath', "/api/v4/projects/$pidKey/wikis/$encSlug") $pFile | Out-Null
+        $pObj = [IO.File]::ReadAllText($pFile, $utf8) | ConvertFrom-Json
+        $resolved = Get-WikiDocTitle ([string]$pObj.content)
+      }
+      catch {
+        [Console]::Error.WriteLine('[warn] wiki page failed for meta ' + $midKey + ': ' + $_.Exception.Message)
+      }
+    }
+    if (-not $resolved) { $resolved = [string]$a.Page }
+    $docTitleCache[$cacheKey] = $resolved
+    $a.DocTitle = $resolved
   }
 }
 
@@ -355,6 +428,15 @@ foreach ($s in $storyItems) {
 $lines.Add('')
 Add-CategoryLine $lines $apiCats $L.categoryApiLine
 Add-CategoryLine $lines $docCats $L.categoryDocLine
+if ($L.apiDocTestedLine) {
+  $seenApiDocs = New-Object 'System.Collections.Generic.HashSet[string]'
+  foreach ($a in $apiItems) {
+    $dt = [string]$a.DocTitle
+    if ($dt -and $seenApiDocs.Add($dt)) {
+      $lines.Add($L.apiDocTestedLine.Replace('{doc}', $dt))
+    }
+  }
+}
 
 $lines.Add('')
 $lines.Add('## ' + $L.summary)
@@ -429,6 +511,7 @@ $storeApis = @($apiItems | ForEach-Object {
     path = [string]$_.Path
     service = [string]$_.Service
     category = (Get-WorkCategory $_.Path $_.Service $_.Page $_.Area)
+    docTitle = [string]$_.DocTitle
     noteCount = [int]$_.Count
   }
 })

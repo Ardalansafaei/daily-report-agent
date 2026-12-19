@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS endpoints (
   path TEXT NOT NULL,
   service TEXT NOT NULL,
   category TEXT NOT NULL,
+  doc_title TEXT NOT NULL DEFAULT '',
   note_count INTEGER NOT NULL,
   PRIMARY KEY (report_date, method, path)
 );
@@ -60,6 +61,9 @@ def connect(db_path):
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.executescript(SCHEMA)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(endpoints)")}
+    if "doc_title" not in cols:
+        conn.execute("ALTER TABLE endpoints ADD COLUMN doc_title TEXT NOT NULL DEFAULT ''")
     return conn
 
 
@@ -91,18 +95,21 @@ def save_payload(conn, payload):
     for row in as_list(payload.get("endpoints")):
         # Two API notes can share the same method/path key (for example both empty).
         # They are one endpoint for counting purposes, so their note counts are merged.
+        doc_title = row.get("docTitle") or row.get("doc_title") or ""
         conn.execute(
-            "INSERT INTO endpoints(report_date, method, path, service, category, note_count) VALUES(?,?,?,?,?,?) "
+            "INSERT INTO endpoints(report_date, method, path, service, category, doc_title, note_count) VALUES(?,?,?,?,?,?,?) "
             "ON CONFLICT(report_date, method, path) DO UPDATE SET "
             "note_count = note_count + excluded.note_count, "
             "service = CASE WHEN excluded.service <> '' THEN excluded.service ELSE service END, "
-            "category = CASE WHEN excluded.category <> '' THEN excluded.category ELSE category END",
+            "category = CASE WHEN excluded.category <> '' THEN excluded.category ELSE category END, "
+            "doc_title = CASE WHEN excluded.doc_title <> '' THEN excluded.doc_title ELSE doc_title END",
             (
                 day,
                 row.get("method") or "",
                 row.get("path") or "",
                 row.get("service") or "",
                 row.get("category") or "",
+                doc_title,
                 int(row.get("noteCount") or 0),
             ),
         )
@@ -231,14 +238,14 @@ def build_report(conn, cfg, start, end, kind):
             item["report_date"] = report_date
 
     apis = {}
-    for report_date, method, path, service, category, note_count in conn.execute(
-        "SELECT report_date, method, path, service, category, note_count FROM endpoints WHERE report_date >= ? AND report_date <= ?",
+    for report_date, method, path, service, category, doc_title, note_count in conn.execute(
+        "SELECT report_date, method, path, service, category, doc_title, note_count FROM endpoints WHERE report_date >= ? AND report_date <= ?",
         (start_s, end_s),
     ):
         key = ((method or "").lower(), (path or "").lower())
         item = apis.setdefault(key, {
             "method": method, "path": path, "service": service, "category": category,
-            "notes": 0, "report_date": report_date,
+            "doc_title": doc_title or "", "notes": 0, "report_date": report_date,
         })
         item["notes"] += note_count
         if report_date >= item["report_date"]:
@@ -246,6 +253,8 @@ def build_report(conn, cfg, start, end, kind):
             item["path"] = path
             item["service"] = service
             item["category"] = category
+            if doc_title:
+                item["doc_title"] = doc_title
             item["report_date"] = report_date
 
     created = {}
@@ -280,6 +289,13 @@ def build_report(conn, cfg, start, end, kind):
     lines.append("")
     add_category_lines(lines, api_groups, labels["categoryApiLine"], order)
     add_category_lines(lines, doc_groups, labels["categoryDocLine"], order)
+    if labels.get("apiDocTestedLine"):
+        seen_api_docs = set()
+        for item in sorted(apis.values(), key=lambda row: (-int(row["notes"]), row.get("service") or "")):
+            dt = (item.get("doc_title") or "").strip()
+            if dt and dt not in seen_api_docs:
+                seen_api_docs.add(dt)
+                lines.append(labels["apiDocTestedLine"].replace("{doc}", dt))
 
     story_notes = sum(item["notes"] for item in docs.values())
     api_notes = sum(item["notes"] for item in apis.values())

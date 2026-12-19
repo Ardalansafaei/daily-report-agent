@@ -32,6 +32,7 @@ UI = {
     "filterEmpty": "در این بخش چیزی با این جستجو پیدا نشد.",
     "colTitle": "عنوان",
     "colCategory": "دسته",
+    "colDocument": "سند",
     "colName": "نام",
     "colEndpoint": "اندپوینت",
     "colIid": "شماره",
@@ -351,6 +352,14 @@ def category_line_items(docs, apis, labels, order):
             continue
         text = labels["categoryDocLine"].replace("{n}", str(count)).replace("{cat}", label)
         items.append({"text": text, "tone": "doc"})
+    tpl = labels.get("apiDocTestedLine")
+    if tpl:
+        seen_docs = set()
+        for item in sorted(apis, key=lambda row: (-int(row.get("notes") or 0), row.get("service") or "")):
+            dt = (item.get("doc_title") or "").strip()
+            if dt and dt not in seen_docs:
+                seen_docs.add(dt)
+                items.append({"text": tpl.replace("{doc}", dt), "tone": "api"})
     return items
 
 
@@ -402,6 +411,7 @@ def build_sections(labels, docs, apis, created, checked):
     api_rows = [{
         "name": item.get("service") or item.get("path") or labels["unknown"],
         "category": cat_of(item, labels),
+        "doc_title": item.get("doc_title") or "",
         "method": item.get("method") or "",
         "path": item.get("path") or "",
         "notes": int(item["notes"]),
@@ -475,6 +485,7 @@ def model_for_day(payload, cfg):
         "path": row.get("path") or "",
         "service": row.get("service") or "",
         "category": row.get("category") or labels["categoryOther"],
+        "doc_title": row.get("docTitle") or row.get("doc_title") or "",
         "notes": int(row.get("noteCount") or 0),
     } for row in as_list(payload.get("endpoints"))]
     created = [{
@@ -799,8 +810,10 @@ def render_table(section, labels):
             for row in section["rows"]
         ]
     elif kind == "apis":
+        has_doc = any(row.get("doc_title") for row in section["rows"])
+        doc_th = ("<th>" + e(UI["colDocument"]) + "</th>") if has_doc else ""
         headers = (
-            "<th>" + e(UI["colName"]) + "</th><th>" + e(UI["colCategory"]) + "</th><th>"
+            "<th>" + e(UI["colName"]) + "</th><th>" + e(UI["colCategory"]) + "</th>" + doc_th + "<th>"
             + e(UI["colEndpoint"]) + "</th><th>" + e(labels["comments"]) + "</th>"
         )
         rows = []
@@ -808,9 +821,10 @@ def render_table(section, labels):
             endpoint = method_badge(row["method"])
             if row["path"]:
                 endpoint += '<code dir="ltr">' + e(row["path"]) + "</code>"
+            doc_td = ("<td>" + e(row.get("doc_title") or "-") + "</td>") if has_doc else ""
             rows.append(
-                "<tr><td>" + e(row["name"]) + "</td><td>" + e(row["category"]) + "</td><td class=\"endpoint\">"
-                + endpoint + '</td><td class="num">' + str(int(row["notes"])) + "</td></tr>"
+                "<tr><td>" + e(row["name"]) + "</td><td>" + e(row["category"]) + "</td>" + doc_td
+                + "<td class=\"endpoint\">" + endpoint + '</td><td class="num">' + str(int(row["notes"])) + "</td></tr>"
             )
     elif kind == "created":
         headers = "<th>" + e(UI["colIid"]) + "</th><th>" + e(UI["colTitle"]) + "</th>"

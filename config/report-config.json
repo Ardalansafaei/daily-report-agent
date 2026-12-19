@@ -63,6 +63,7 @@
     "categoryOther": "سایر",
     "categoryApiLine": "{n} API مربوط به {cat} تست شد",
     "categoryDocLine": "{n} سند {cat} بررسی شد",
+    "apiDocTestedLine": "سند {doc} تست شد",
     "section1": "۱. اسناد بررسی‌شده با نظر من",
     "section2": "۲. APIهای تست‌شده توسط من",
     "section3": "۳. ایشوهایی که من ثبت کردم",
